@@ -1,0 +1,58 @@
+name: Сборка и публикация релиза Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Получение исходного кода
+        uses: actions/checkout@v4
+
+      - name: Установка Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Установка зависимостей сборки
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Подготовка инструментов и иконки
+        run: |
+          python prepare_tools.py
+          python make_icon.py
+
+      - name: Модульные тесты
+        run: python -m unittest -v
+
+      - name: Сборка PyInstaller и упаковка ZIP
+        run: |
+          python -m PyInstaller --noconfirm skachay.spec
+          python package_release.py
+
+      - name: Публикация релиза GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $exists = $false
+          try {
+            $assets = gh release view $tag --json assets --jq '.assets[].name' 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($assets -split "`n") -contains 'Skachay-Windows-x64.zip') {
+              $exists = $true
+            }
+          } catch {}
+          if ($exists) {
+            Write-Host "Release assets already attached for $tag; skipping duplicate upload."
+          } else {
+            gh release create $tag dist\Skachay-Windows-x64.zip dist\SHA256SUMS.txt `
+              --title "Скачай $($tag.TrimStart('v'))" `
+              --generate-notes
+          }

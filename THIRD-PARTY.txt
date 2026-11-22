@@ -1,0 +1,20 @@
+Скачай · Windows
+
+yt-dlp 2026.10.26 is the official Windows executable. Its release includes bundled
+components under their respective licenses. Source code and release:
+https://github.com/yt-dlp/yt-dlp/tree/2026.10.26
+https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26
+
+FFmpeg and ffprobe are independent executable tools, used via their command-line
+interfaces. See tools/FFmpeg-LICENSE.txt (GPLv3) and the distributor's release and
+source references at https://www.gyan.dev/ffmpeg/builds/. Upstream source:
+https://github.com/FFmpeg/FFmpeg
+
+Node.js 24.18.0 is used as the JavaScript runtime for the bundled yt-dlp engine.
+See tools/Node-LICENSE.txt and https://github.com/nodejs/node/tree/v24.18.0.
+
+The application uses Python 3.12 with Tcl/Tk, Pillow and the PyInstaller launcher.
+https://docs.python.org/3.12/license.html
+https://www.tcl-lang.org/software/tcltk/license.html
+https://github.com/python-pillow/Pillow/blob/12.3.0/LICENSE
+https://pyinstaller.org/en/stable/license.html

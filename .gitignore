@@ -1,0 +1,8 @@
+.qa/
+.vendor/
+__pycache__/
+build/
+dist/
+*.pyc
+*.pyo
+*.log
