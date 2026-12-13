@@ -12,6 +12,10 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      # The runner's console is cp1252: without UTF-8 the Russian messages of package_release.py crash the build.
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
     steps:
       - name: Получение исходного кода
         uses: actions/checkout@v4
