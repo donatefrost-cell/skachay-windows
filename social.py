@@ -14,6 +14,14 @@ MOBILE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mo
 FACEBOOK = "facebookexternalhit/1.1 (+https://www.facebook.com/externalhit_uatext.php)"
 IOS = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+DESKTOP = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+# Without these headers Instagram serves only the page shell, with no post data in it.
+BROWSER = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+           "Accept-Language": "en-US,en;q=0.9", "Sec-Fetch-Mode": "navigate"}
+POLARIS = "xig_polaris_media"
+VIDEO_TYPES = {"GraphVideo", "XDTGraphVideo"}
+VIDEO_PATH = re.compile(r"/(?:reels?|tv)/")
 INSTAGRAM = ("instagram.com", "instagr.am", "ig.me", "cdninstagram.com", "fbcdn.net", "fbsbx.com")
 TIKTOK = ("tiktok.com", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokcdn-in.com",
           "tiktokv.com", "tiktokv.eu", "tiktokv.us", "byteoversea.com", "ibytedtos.com", "muscdn.com",
@@ -170,6 +178,71 @@ def _extract_instagram_from_node(node, require_video=False):
     return []
 
 
+def _largest(candidates):
+    sized = [item for item in candidates if isinstance(item, dict)] if isinstance(candidates, list) else []
+    return max(sized, key=lambda item: safe_int(item.get("width")) * safe_int(item.get("height")), default=None)
+
+
+def _polaris_item(node):
+    if not isinstance(node, dict):
+        return None
+    if best := _largest(node.get("video_versions")):
+        return as_media(best.get("url"), "video", INSTAGRAM)
+    if node.get("media_type") == 2:
+        # A video whose versions are missing must not be saved as its cover picture.
+        return None
+    pictures = node.get("image_versions2")
+    if best := _largest(pictures.get("candidates") if isinstance(pictures, dict) else None):
+        return as_media(best.get("url"), "image", INSTAGRAM)
+    return None
+
+
+def instagram_polaris(document, require_video=False):
+    """Reads the post from a logged-out desktop page: xig_polaris_media.if_not_gated_logged_out."""
+    for _, body in Page(document).scripts:
+        if POLARIS not in body:
+            continue
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            continue
+        for node in walk(data):
+            holder = node.get(POLARIS)
+            product = holder.get("if_not_gated_logged_out") if isinstance(holder, dict) else None
+            if not isinstance(product, dict):
+                continue
+            children = product.get("carousel_media")
+            nodes = children[:20] if isinstance(children, list) and children else [product]
+            items = [_polaris_item(child) for child in nodes]
+            # All or nothing: a carousel with an unreadable item goes to the other strategies whole.
+            if not items or None in items or (require_video and not any(item.kind == "video" for item in items)):
+                return []
+            return items
+    return []
+
+
+def _is_video_node(node):
+    return node.get("is_video") is True or node.get("media_type") == 2 or node.get("__typename") in VIDEO_TYPES
+
+
+def instagram_is_video(document, shortcode):
+    """True when the page says the post is a video even if it carries only the cover picture."""
+    page = Page(document)
+    if VIDEO_PATH.search(urlsplit(page.meta.get("og:url") or "").path):
+        return True
+    if not shortcode:
+        return False
+    layer = html.unescape(document)
+    for _ in range(4):
+        if shortcode in layer and any(_is_video_node(node) for node in _instagram_nodes_for_shortcode(layer, shortcode)):
+            return True
+        updated = decode_layer(layer)
+        if layer == updated:
+            break
+        layer = updated
+    return False
+
+
 def _instagram_nodes_for_shortcode(layer, shortcode):
     decoder = json.JSONDecoder()
     pattern = re.compile(r'"(?:shortcode|code)"\s*:\s*"' + re.escape(shortcode) + r'"')
@@ -194,6 +267,7 @@ def _instagram_nodes_for_shortcode(layer, shortcode):
 
 def instagram_media(document, shortcode, require_video=False):
     page = Page(document)
+    require_video = require_video or instagram_is_video(document, shortcode)
     if shortcode:
         for _, script_body in page.scripts:
             if shortcode not in script_body:
@@ -286,8 +360,8 @@ def tiktok_media(document, post_id, item=None):
     return []
 
 
-def page_at(address, domains, agent, referer, opener):
-    with open_url(address, domains, {"User-Agent": agent, "Referer": referer}, opener) as response:
+def page_at(address, domains, agent, referer, opener, headers=None):
+    with open_url(address, domains, {**(headers or {}), "User-Agent": agent, "Referer": referer}, opener) as response:
         data = response.read(5 * 1024 * 1024 + 1)
         if len(data) > 5 * 1024 * 1024:
             raise ValueError("Ответ сервиса слишком большой.")
@@ -328,13 +402,25 @@ def social_preview(url):
     if not match:
         return None
     post = match[1]
-    require_video = bool(re.search(r"/(?:reels?|tv)/", urlsplit(secure).path))
+    require_video = bool(VIDEO_PATH.search(urlsplit(secure).path))
+    try:
+        document, _ = page_at(f"https://www.instagram.com/p/{post}/", domains, DESKTOP, referer, opener, BROWSER)
+    except (URLError, TimeoutError, ValueError):
+        document = ""
+    if media := instagram_polaris(document, require_video=require_video):
+        page = Page(document)
+        return Preview(url, (page.meta.get("og:title") or "Публикация Instagram").strip(), source,
+                       page.meta.get("og:image") or (media[0].url if media[0].kind == "image" else ""),
+                       media=media_with_headers(media, DESKTOP, referer, cookies))
+    require_video = require_video or (bool(document) and instagram_is_video(document, post))
     for part, agent in (("embed/captioned/", MOBILE), ("embed/captioned/", FACEBOOK), ("", MOBILE), ("", IOS)):
         address = f"https://www.instagram.com/p/{post}/{part}"
         try:
             document, _ = page_at(address, domains, agent, referer, opener)
         except (URLError, TimeoutError, ValueError):
             continue
+        # Once any page says the post is a video, later pages may not answer with its cover.
+        require_video = require_video or instagram_is_video(document, post)
         media = instagram_media(document, post, require_video=require_video)
         if media:
             page = Page(document)

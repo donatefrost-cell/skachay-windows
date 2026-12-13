@@ -20,7 +20,7 @@ from model import (
     quality_choices, resolve_format_selection, safe_name, save_unique,
     track_codec_name,
 )
-from social import instagram_media, tiktok_media
+from social import instagram_is_video, instagram_media, instagram_polaris, tiktok_media
 from storage import Job, Store
 from updater import (
     CHECKSUM_ASSET, RELEASE_ASSET, UpdateInfo, check_app_update,
@@ -68,6 +68,15 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(args[args.index("--concurrent-fragments") + 1], "12")
         self.assertEqual(args[args.index("--retries") + 1], "3")
         self.assertIn("--yes-playlist", download_arguments(Request("https://www.youtube.com/playlist?list=PLexample", playlist=True), Preferences()))
+
+    def test_automatic_youtube_quality_counts_the_short_side_of_vertical_videos(self):
+        args = download_arguments(Request("https://www.youtube.com/shorts/ht6N8a3bddk", max_height=720, bitrate=4000), Preferences())
+        self.assertEqual(args[args.index("-S") + 1], "res:720")
+        selector = args[args.index("-f") + 1]
+        self.assertNotIn("height", selector)
+        self.assertIn("[tbr<=4000]", selector)
+        self.assertNotIn("-S", download_arguments(Request("https://www.youtube.com/watch?v=x"), Preferences()))
+        self.assertNotIn("-S", download_arguments(Request("https://www.youtube.com/watch?v=x", selector="137+140", max_height=720), Preferences()))
 
     def test_unicode_paths_and_duplicate_names(self):
         self.assertEqual(safe_name("CON"), "_CON")
@@ -453,6 +462,74 @@ class DownloaderTests(unittest.TestCase):
                     info, root / "upd_slip", Control(),
                     opener=Opener({sum_url: f"{bad_sha}  {RELEASE_ASSET}\n".encode(), dl_url: bad_zip_bytes}),
                 )
+
+
+def polaris_page(product):
+    """The shape of Instagram's logged-out post page: the post sits deep inside a data-sjs Relay cache entry."""
+    result = {"data": {"xig_polaris_media": {"code": "X", "if_not_gated_logged_out": product}}}
+    cache = ["RelayPrefetchedStreamCache", "next", [], ["key", {"__bbox": {"result": result}}]]
+    root = {"require": [["ScheduledServerJS", [{"__bbox": {"require": [cache]}}]]]}
+    return ('<html><script type="application/json" data-sjs>{"other":1}</script>'
+            f'<script type="application/json" data-content-len="1" data-sjs>{json.dumps(root)}</script></html>')
+
+
+def polaris_video(*urls):
+    return {"media_type": 2, "video_versions": [{"type": 101, "url": url} for url in urls],
+            "image_versions2": {"candidates": [{"url": "https://scontent.cdninstagram.com/cover.jpg"}]}}
+
+
+def polaris_image(*candidates):
+    return {"media_type": 1, "image_versions2": {"candidates": [
+        {"url": url, "width": width, "height": width} for url, width in candidates]}}
+
+
+class InstagramAndErrorTests(unittest.TestCase):
+    def test_polaris_reads_videos_carousels_and_the_largest_picture(self):
+        page = polaris_page(polaris_video("https://scontent.cdninstagram.com/reel.mp4", "https://scontent.cdninstagram.com/small.mp4"))
+        self.assertEqual(instagram_polaris(page, require_video=True),
+                         [Media("https://scontent.cdninstagram.com/reel.mp4", "video")])
+        carousel = {"media_type": 8, "carousel_media": [
+            polaris_image(("https://scontent.cdninstagram.com/small.jpg", 320), ("https://scontent.cdninstagram.com/big.jpg", 1080)),
+            polaris_video("https://scontent.cdninstagram.com/clip.mp4"),
+        ]}
+        self.assertEqual(instagram_polaris(polaris_page(carousel)), [
+            Media("https://scontent.cdninstagram.com/big.jpg", "image"),
+            Media("https://scontent.cdninstagram.com/clip.mp4", "video"),
+        ])
+
+    def test_polaris_never_saves_a_cover_or_an_unsafe_address(self):
+        cover = dict(polaris_image(("https://scontent.cdninstagram.com/cover.jpg", 720)), media_type=2)
+        self.assertEqual(instagram_polaris(polaris_page(cover)), [])
+        photo = polaris_image(("https://scontent.cdninstagram.com/photo.jpg", 720))
+        self.assertEqual(instagram_polaris(polaris_page(photo), require_video=True), [])
+        self.assertEqual(instagram_polaris(polaris_page(polaris_video("http://127.0.0.1/clip.mp4"))), [])
+        self.assertEqual(instagram_polaris('<script data-sjs>{"require":[]}</script>'), [])
+
+    def test_a_video_post_with_only_its_cover_on_the_page_gives_no_picture(self):
+        node = {"__typename": "GraphVideo", "shortcode": "CODE", "is_video": True,
+                "display_url": "https://scontent.cdninstagram.com/cover.jpg"}
+        embed = ('<meta property="og:image" content="https://scontent.cdninstagram.com/cover.jpg">'
+                 f'<script>window.data = {json.dumps({"contextJSON": json.dumps({"gql_data": {"shortcode_media": node}})})};</script>')
+        self.assertTrue(instagram_is_video(embed, "CODE"))
+        self.assertEqual(instagram_media(embed, "CODE"), [])
+        reel_page = ('<meta property="og:url" content="https://www.instagram.com/someone/reel/CODE/">'
+                     '<meta property="og:image" content="https://scontent.cdninstagram.com/cover.jpg">')
+        self.assertTrue(instagram_is_video(reel_page, "CODE"))
+        self.assertEqual(instagram_media(reel_page, "CODE"), [])
+        photo_page = '<meta property="og:image" content="https://scontent.cdninstagram.com/photo.jpg">'
+        self.assertEqual([m.kind for m in instagram_media(photo_page, "CODE")], ["image"])
+
+    def test_platform_refusals_say_what_to_do(self):
+        cases = {
+            "ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot. This helps protect our community.": "VPN",
+            "ERROR: [Instagram] x: Instagram sent an empty media response. Check if this post is accessible": "без входа",
+            "ERROR: [Instagram] x: This content is only available for registered users who follow this account": "закрытый",
+            "ERROR: [TikTok] 1: Your IP address is blocked from accessing this post": "в вашей стране",
+        }
+        for log, expected in cases.items():
+            message, detail = error_message(EngineError(log))
+            self.assertIn(expected, message, log)
+            self.assertIn("EngineError", detail)
 
 
 if __name__ == "__main__":

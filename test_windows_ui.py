@@ -5,6 +5,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import tkinter as tk
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from app import App, QUALITY, configure_windows
 from choice import ChoiceWindow
 from model import Preview, Request, Track
 from storage import Job
+from updater import UpdateInfo
 
 
 TEST_URL = "https://youtu.be/jMVf1Jsp3oo"
@@ -102,6 +104,28 @@ def run():
         root.report_callback_exception = lambda *_args: errors.append(_args[1])
         app = App(root, directory)
         take(root, "01_downloads_empty")
+
+        # A found update must show the sidebar button and leave the event loop running: in 0.1.0 it stopped the loop.
+        found = UpdateInfo("9.9.9", "v9.9.9", "https://github.com/donatefrost-cell/skachay-windows/releases",
+                           "https://github.com/a.zip", "https://github.com/s.txt", 1)
+        with patch("app.check_app_update", lambda *_args, **_kwargs: found):
+            app.check_app_updates(silent=True)
+            for _ in range(60):
+                root.update()
+                if app.app_update_info:
+                    break
+                time.sleep(0.05)
+        assert app.update_pill.winfo_manager(), "update button is not shown"
+        alive = []
+        app.events.put((lambda: alive.append(True), ()))
+        for _ in range(60):
+            root.update()
+            if alive:
+                break
+            time.sleep(0.05)
+        assert alive, "event loop stopped after an update was found"
+        app.app_update_info = None
+        app._sync_app_update_ui()
 
         # Populate queue with diverse job states & check ETA/progress rendering
         q_running = Job(

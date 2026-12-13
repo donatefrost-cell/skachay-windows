@@ -185,6 +185,18 @@ def error_message(error):
         return "Не удалось обработать данные сервиса. Подробности в диагностике.", detail
     if any(key in lowered for key in ("requested format", "format is not available", "format selection", "форматы не найдены")):
         return "Выбранный формат недоступен. Откройте ссылку и выберите качество заново.", detail
+    # The platforms' own refusals: retrying the same way will not help, so the message says what will.
+    if "not a bot" in lowered:
+        return ("YouTube попросил подтвердить, что вы не робот. Так бывает с VPN и общими сетями: "
+                "смените сервер VPN или выключите его и повторите через пару минут."), detail
+    if "ip address is blocked" in lowered:
+        return "TikTok не показывает эту публикацию в вашей стране. Включите VPN другой страны и повторите.", detail
+    if "only available for registered users who follow" in lowered:
+        return "Это закрытый аккаунт Instagram: публикацию видят только подписчики.", detail
+    if "instagram" in lowered and any(key in lowered for key in (
+            "empty media response", "login required", "login page", "rate-limit")):
+        return ("Instagram не показывает эту публикацию без входа в аккаунт: она закрыта, удалена "
+                "или с ограничением по возрасту. Если включён VPN, смените сервер и повторите."), detail
     if any(key in lowered for key in ("403", "410", "private video", "login", "log in", "sign in", "login required")):
         return "Сервис ограничил доступ к публикации или потоку.", detail
     if "404" in lowered or "video unavailable" in lowered or "video is unavailable" in lowered or "removed" in lowered:
