@@ -15,7 +15,7 @@ from urllib.request import Request as UrlRequest, build_opener
 import zipfile
 
 
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.1.2"
 GITHUB_REPO = "donatefrost-cell/skachay-windows"
 RELEASE_ASSET = "Skachay-Windows-x64.zip"
 CHECKSUM_ASSET = "SHA256SUMS.txt"
