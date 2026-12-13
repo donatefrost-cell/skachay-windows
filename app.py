@@ -34,6 +34,8 @@ from widgets import (
 
 
 PAGES = ("Загрузки", "История", "Настройки", "Диагностика")
+ENGINE_CHECK_SECONDS = 24 * 3600
+ENGINE_RECHECK_MS = 6 * 3600 * 1000
 NAV_ICONS = {"Загрузки": "download", "История": "clock", "Настройки": "sliders", "Диагностика": "activity"}
 PLATFORM_TONE = {"YouTube": ("yt", "youtube"), "TikTok": ("tt", "tiktok"), "Instagram": ("ig", "instagram")}
 STATE_TONE = {
@@ -143,6 +145,7 @@ class App:
         self.root.after(85, self.tick)
         if not os.environ.get("SKACHAY_NO_UPDATE_CHECK"):
             self.root.after(2800, lambda: self.check_app_updates(silent=True))
+            self.root.after(9000, self.auto_update_engine)
 
     def _load_thumb(self, key, loader, size, radius, callback):
         cache_key = (key, size, radius)
@@ -222,7 +225,11 @@ class App:
                 callback, args = self.events.get_nowait()
             except Empty:
                 break
-            callback(*args)
+            # One failing handler must not end this loop: it also starts queued downloads and draws their progress.
+            try:
+                callback(*args)
+            except Exception:
+                traceback.print_exc()
         if not self.closing:
             self.check_inbox()
         self.start_ready()
@@ -1397,7 +1404,7 @@ class App:
         if self.app_update_info:
             pill.configure(text=f"Обновить до {self.app_update_info.version}")
             if not pill.winfo_manager():
-                pill.pack(side="bottom", fill="x", pady=(0, d.s(8)))
+                pill.pack(side="bottom", fill="x", pady=(0, self.design.s(8)))
         else:
             pill.pack_forget()
 
@@ -1556,6 +1563,37 @@ class App:
         self.background(lambda: update_engine(channel, self.directory, control),
                         lambda version: display("Установлена версия " + version),
                         lambda message, detail: display(message + " " + compact(detail, 130)))
+
+    def auto_update_engine(self):
+        """Keeps yt-dlp current without asking, as the Android app does: sites change and an old engine stops working.
+
+        Unlike the button in settings it does not block new downloads: the new engine replaces the old one
+        only after it has been checked, and if the old one is busy the update simply waits for the next check.
+        """
+        if self.closing:
+            return
+        self.root.after(ENGINE_RECHECK_MS, self.auto_update_engine)
+        if self.engine_busy or self.update_control:
+            return
+        channel = self.store.settings.channel
+        marker = self.directory / "engine" / f"{channel}.checked"
+        try:
+            if time.time() - marker.stat().st_mtime < ENGINE_CHECK_SECONDS:
+                return
+        except OSError:
+            pass
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        except OSError:
+            return
+        control = self.update_control = Control()
+
+        def finish(*_):
+            if self.update_control is control:
+                self.update_control = None
+
+        self.background(lambda: update_engine(channel, self.directory, control), finish, finish)
 
     def clear_history(self):
         if messagebox.askyesno("История", "Очистить историю? Файлы останутся в папке загрузок.", parent=self.root):

@@ -621,10 +621,8 @@ class Request:
     size: int = 0
 
 
-def best_selector(height, bitrate):
-    height_filter = f"[height<={height}]" if height else ""
-    bit_filter = f"[tbr<={bitrate}]" if bitrate else ""
-    limit = height_filter + bit_filter
+def best_selector(bitrate):
+    limit = f"[tbr<={bitrate}]" if bitrate else ""
     return (f"bv{limit}[vcodec^=avc1]+ba[ext=m4a]/b{limit}[ext=mp4][vcodec^=avc1]"
             f"/bv{limit}+ba/b{limit}")
 
@@ -639,7 +637,11 @@ def download_arguments(request, settings):
     elif request.audio:
         selector = "ba[ext=m4a]/ba/b" if request.audio in {"m4a", "mp3"} else "ba[acodec^=opus]/ba/b"
     elif source_for(request.url) == "YouTube":
-        selector = best_selector(request.max_height, request.bitrate)
+        selector = best_selector(request.bitrate)
+        if request.max_height:
+            # yt-dlp's "res" is the short side of the frame, as in YouTube's own labels: a 720x1280 Short is 720p.
+            # A [height<=720] filter would have taken it for 1280p and downloaded 360p instead.
+            arguments.extend(["-S", f"res:{request.max_height}"])
     else:
         selector = "bv[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b/bv+ba"
     arguments.extend(["-f", selector])
